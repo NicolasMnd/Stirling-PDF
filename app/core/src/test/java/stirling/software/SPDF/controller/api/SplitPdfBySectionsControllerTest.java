@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +15,9 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget;
+import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -267,6 +271,10 @@ class SplitPdfBySectionsControllerTest {
         var response = controller.splitPdf(request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        /* assertThat(response.getBody()).isNotNull();
+        try (PDDocument outputDoc = Loader.loadPDF(response.getBody())) {
+            assertThat(outputDoc.getNumberOfPages()).isGreaterThanOrEqualTo(1);
+        }*/
     }
 
     @Test
@@ -288,5 +296,72 @@ class SplitPdfBySectionsControllerTest {
         var response = controller.splitPdf(request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        // assertThat(response.getBody()).isNotNull();
+    }
+
+    private byte[] createPdfWithSingleTextField() throws IOException {
+        try (PDDocument doc = new PDDocument();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+
+            PDPage page = new PDPage(PDRectangle.A4);
+            doc.addPage(page);
+
+            PDAcroForm acroForm = new PDAcroForm(doc);
+            acroForm.setNeedAppearances(true);
+            doc.getDocumentCatalog().setAcroForm(acroForm);
+
+            PDTextField field = new PDTextField(acroForm);
+            field.setPartialName("testField");
+
+            PDAnnotationWidget widget = new PDAnnotationWidget();
+            widget.setRectangle(new PDRectangle(50, 700, 200, 20));
+            widget.setPage(page);
+            widget.setParent(field);
+
+            field.getWidgets().add(widget);
+            page.getAnnotations().add(widget);
+            acroForm.getFields().add(field);
+
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    // Add test method:
+    @Test
+    @DisplayName("Split PDF into sections preserves AcroForm fields")
+    void shouldPreserveAcroFormFieldsAfterSplit() throws Exception {
+        byte[] pdfBytes = createPdfWithSingleTextField();
+
+        try (PDDocument inputDoc = Loader.loadPDF(pdfBytes)) {
+            assertThat(inputDoc.getDocumentCatalog().getAcroForm()).isNotNull();
+            assertThat(inputDoc.getDocumentCatalog().getAcroForm().getField("testField"))
+                    .isNotNull();
+        }
+
+        MockMultipartFile file =
+                new MockMultipartFile(
+                        "fileInput", "input.pdf", MediaType.APPLICATION_PDF_VALUE, pdfBytes);
+
+        SplitPdfBySectionsRequest request = new SplitPdfBySectionsRequest();
+        request.setFileInput(file);
+        request.setHorizontalDivisions(1); // => 2 columns (vertical split)
+        request.setVerticalDivisions(0); // => 1 row
+        request.setMerge(true); // easier to inspect a single PDF response
+        request.setSplitMode("SPLIT_ALL");
+
+        setupFactory();
+
+        var response = controller.splitPdf(request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+
+        try (PDDocument outputDoc = Loader.loadPDF(response.getBody())) {
+            assertThat(outputDoc.getNumberOfPages()).isEqualTo(2);
+            assertThat(outputDoc.getDocumentCatalog().getAcroForm()).isNotNull();
+            assertThat(outputDoc.getDocumentCatalog().getAcroForm().getField("testField"))
+                    .isNotNull();
+        }
     }
 }
